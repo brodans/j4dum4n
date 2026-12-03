@@ -11,10 +11,7 @@ import { useBackButton } from '../hooks/useBackButton';
 import { usePegawaiSearch } from '../hooks/usePegawaiSearch';
 import { getTodayWIB } from '../lib/dateFormatter';
 import { loadPegawaiDatabase, toPegawaiSearchList } from '../lib/pegawaiData';
-import {
-  findExifApp1, isIOSDevice, patchExifDimensions, normalizeOrientation,
-  stripExifThumbnail, dataUrlToBytes, bytesToDataUrl, insertExifApp1,
-} from '../lib/exif';
+// Foto diproses sederhana (tanpa EXIF) agar kompatibel dan stabil.
 
 // ─────────────────────────────────────────────
 // Types
@@ -148,173 +145,67 @@ function useElapsedTimers(tasks: OngoingTask[]): Record<string, string> {
 }
 
 // ─────────────────────────────────────────────
-// Photo processor (shared utility)
+// Photo processor (sederhana, tanpa EXIF)
 // ─────────────────────────────────────────────
-// Meniru pengolahan lampiran aktivitas pada APK asli:
-// foto di-re-encode JPEG kualitas 50 dengan RESOLUSI NATIVE dipertahankan
-// (tanpa resize / batas ukuran), seluruh EXIF sumber dipertahankan (hanya tag
-// dimensi piksel diperbarui), dan thumbnail (IFD1) dilepas seperti output APK.
-//
-// Catatan Vercel: body Serverless Function dibatasi 4.5 MB. Batas aman di bawah
-// ini dipakai sebagai jaring pengaman agar upload tidak gagal (HTTP 413).
-const MAX_UPLOAD_BASE64 = 4_000_000;
-
 function processPhotoFile(
   file: File,
   onStart: () => void,
   onDone: (dataUrl: string, info: string) => void,
   onError: (msg: string) => void,
 ) {
-  if (!file.type.match(/image.*/)) return;
+  if (!file || !file.type.match(/image.*/)) {
+    onError('❌ File bukan gambar.');
+    return;
+  }
   onStart();
 
-  const reader = new FileReader();
-  reader.onload = (evt) => {
+  const url = URL.createObjectURL(file);
+  const img = new window.Image();
+  img.onload = () => {
+    URL.revokeObjectURL(url);
     try {
-      const bytes = new Uint8Array(evt.target?.result as ArrayBuffer);
-      const exifSegment = findExifApp1(bytes);
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
+      if (!srcW || !srcH) { onError('❌ Gagal memproses foto.'); return; }
 
-      const finish = (canvas: HTMLCanvasElement) => {
-        try {
-          // Bangun JPEG (kualitas 50) + sisipkan EXIF sumber. Mengembalikan null
-          // bila encoder kanvas gagal (mis. gambar terlalu besar untuk perangkat).
-          const build = (src: HTMLCanvasElement, quality: number): string | null => {
-            const dataUrl = src.toDataURL('image/jpeg', quality);
-            if (dataUrl.length < 100) return null; // "data:," → encode gagal
-            if (!exifSegment) return dataUrl;
-            try {
-              const segment = exifSegment.slice();
-              normalizeOrientation(segment);
-              stripExifThumbnail(segment);
-              patchExifDimensions(segment, src.width, src.height);
-              return bytesToDataUrl(insertExifApp1(dataUrlToBytes(dataUrl), segment), 'image/jpeg');
-            } catch (err) {
-              console.warn('Gagal menyisipkan EXIF:', err);
-              return dataUrl;
-            }
-          };
+      const maxSide = 1600;
+      const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+      const w = Math.max(1, Math.round(srcW * scale));
+      const h = Math.max(1, Math.round(srcH * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) { onError('❌ Gagal memproses foto.'); return; }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
 
-          let target = canvas;
-          let quality = 0.5; // sama dengan APK asli
-          let finalUrl = build(target, quality);
-
-          // Jaring pengaman Vercel: body Serverless Function dibatasi 4.5 MB, jadi
-          // turunkan kualitas / perkecil HANYA bila hasilnya melebihi batas aman.
-          while (finalUrl && finalUrl.length > MAX_UPLOAD_BASE64 && Math.max(target.width, target.height) > 320) {
-            if (quality > 0.3) {
-              quality = Math.round((quality - 0.1) * 10) / 10;
-            } else {
-              const nw = Math.max(1, Math.round(target.width * 0.8));
-              const nh = Math.max(1, Math.round(target.height * 0.8));
-              const smaller = document.createElement('canvas');
-              smaller.width = nw;
-              smaller.height = nh;
-              const cx = smaller.getContext('2d');
-              if (cx) {
-                cx.imageSmoothingEnabled = true;
-                cx.imageSmoothingQuality = 'high';
-                cx.drawImage(target, 0, 0, nw, nh);
-              }
-              target = smaller;
-              quality = 0.4;
-            }
-            finalUrl = build(target, quality);
-          }
-
-          if (!finalUrl) {
-            onError('❌ Gagal memproses foto (ukuran terlalu besar untuk perangkat ini).');
-            return;
-          }
-
-          const w = target.width, h = target.height;
-          const size = Math.round((finalUrl.length * 3) / 4);
-          const sizeLabel = size >= 1024 * 1024
-            ? `${(size / (1024 * 1024)).toFixed(2)} MB`
-            : `${(size / 1024).toFixed(1)} KB`;
-          onDone(finalUrl, `✅ ${w}×${h} px · ${sizeLabel}`);
-        } catch (err) {
-          console.error('Gagal memproses foto:', err);
-          onError('❌ Gagal memproses foto. Coba pilih ulang gambar.');
-        }
-      };
-
-      // HTMLImageElement lets iOS Safari apply the camera JPEG's EXIF orientation.
-      const fallback = () => {
-        const url = URL.createObjectURL(file);
-        const img = new window.Image();
-        img.onload = () => {
-          URL.revokeObjectURL(url);
-          try {
-            const w = img.naturalWidth, h = img.naturalHeight;
-            if (!w || !h) { onError('❌ Gagal memproses foto.'); return; }
-            const canvas = document.createElement('canvas');
-            canvas.width = w; canvas.height = h;
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.imageSmoothingEnabled = true;
-              ctx.imageSmoothingQuality = 'high';
-              ctx.drawImage(img, 0, 0, w, h);
-            }
-            finish(canvas);
-          } catch (err) {
-            console.error('Gagal memproses foto:', err);
-            onError('❌ Gagal memproses foto. Coba pilih ulang gambar.');
-          }
-        };
-        img.onerror = () => { URL.revokeObjectURL(url); onError('❌ Gagal memproses foto.'); };
-        img.src = url;
-      };
-
-      if (!isIOSDevice() && typeof createImageBitmap === 'function') {
-        let bitmapPromise: Promise<ImageBitmap>;
-        try {
-          bitmapPromise = createImageBitmap(file);
-        } catch (err) {
-          console.error(err);
-          fallback();
-          return;
-        }
-
-        bitmapPromise.then((bitmap) => {
-          try {
-            const width = bitmap.width;
-            const height = bitmap.height;
-            if (!width || !height) {
-              onError('❌ Gagal memproses foto.');
-              return;
-            }
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const context = canvas.getContext('2d');
-            if (!context) {
-              onError('❌ Gagal memproses foto.');
-              return;
-            }
-            context.imageSmoothingEnabled = true;
-            context.imageSmoothingQuality = 'high';
-            context.drawImage(bitmap, 0, 0);
-            finish(canvas);
-          } catch (err) {
-            console.error('Gagal memproses foto:', err);
-            onError('❌ Gagal memproses foto. Coba pilih ulang gambar.');
-          } finally {
-            bitmap.close();
-          }
-        }).catch((err) => {
-          console.error(err);
-          fallback();
-        });
-      } else {
-        fallback();
+      let quality = 0.9;
+      let dataUrl = canvas.toDataURL('image/jpeg', quality);
+      while (dataUrl.length > 4_000_000 && quality > 0.4) {
+        quality = Math.round((quality - 0.1) * 10) / 10;
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
       }
+      if (!dataUrl || dataUrl.length < 100) {
+        onError('❌ Gagal memproses foto. Coba gambar lain.');
+        return;
+      }
+      const size = Math.round((dataUrl.length * 3) / 4);
+      const sizeLabel = size >= 1024 * 1024
+        ? `${(size / (1024 * 1024)).toFixed(2)} MB`
+        : `${(size / 1024).toFixed(1)} KB`;
+      onDone(dataUrl, `✅ ${w}×${h} px · ${sizeLabel}`);
     } catch (err) {
       console.error('Gagal memproses foto:', err);
       onError('❌ Gagal memproses foto. Coba pilih ulang gambar.');
     }
   };
-  reader.onerror = () => onError('❌ Gagal membaca file.');
-  reader.readAsArrayBuffer(file);
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    onError('❌ Foto tidak bisa dibaca. Coba pilih foto JPG/PNG dari galeri.');
+  };
+  img.src = url;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

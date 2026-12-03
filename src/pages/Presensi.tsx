@@ -9,10 +9,7 @@ import { usePegawaiSearch } from '../hooks/usePegawaiSearch';
 import { getTodayWIB } from '../lib/dateFormatter';
 import { loadPegawaiDatabase, toPegawaiSearchList } from '../lib/pegawaiData';
 import { loadDataLokasi } from '../data/data_lokasi';
-import {
-  findExifApp1, isIOSDevice, patchExifDimensions, normalizeOrientation,
-  dataUrlToBytes, bytesToDataUrl, insertExifApp1, downscaleTo,
-} from '../lib/exif';
+// Foto diproses sederhana (tanpa EXIF) agar kompatibel dan stabil.
 
 // Helper function to find matching location in dataLokasi
 function findMatchingLocation(pegawai: any, locations: any[]) {
@@ -317,48 +314,26 @@ export default function Presensi() {
     if (file) processFile(file);
   };
 
-  // ── Kompresi foto presensi (meniru APK asli bkpsdm_presensi_ponorogo) ──────
-  // APK asli memakai komponen kamera bawaan (plugin `camera`) dengan preset
-  // resolusi RENDAH → hasil ± 320×240 (tampil 240×320 saat potret), lalu foto
-  // di-upload APA ADANYA (raw camera JPEG: SELURUH EXIF + thumbnail tetap ada).
-  // Karena itu rasio aspek tetap terjaga dan metadata tidak pernah hilang.
-  //
-  // Di web: perkecil piksel yang sudah diputar browser sampai sisi terpanjang
-  // 320 px dan normalkan EXIF agar server tidak perlu menerapkan orientasi.
-  const PRESENSI_LONG_SIDE = 320;
+  // ── Proses foto presensi: sederhana, tanpa EXIF, fokus kompatibilitas ──────
+  const PRESENSI_LONG_SIDE = 1280;
 
-  const encodePresensi = (canvas: HTMLCanvasElement, exifSegment: Uint8Array | null) => {
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
-    if (dataUrl.length < 100) {
-      // "data:," → encoder kanvas gagal.
-      setFileInfo('❌ Gagal memproses foto.');
+  const processFile = (file: File) => {
+    if (!file || !file.type.match(/image.*/)) {
+      alert("Pilih file gambar!");
       return;
     }
-    let finalUrl = dataUrl;
-    if (exifSegment) {
-      try {
-        const segment = exifSegment.slice();
-        normalizeOrientation(segment);
-        patchExifDimensions(segment, canvas.width, canvas.height);
-        finalUrl = bytesToDataUrl(insertExifApp1(dataUrlToBytes(dataUrl), segment), 'image/jpeg');
-      } catch (err) {
-        console.warn('Gagal menyisipkan EXIF:', err);
-      }
-    }
-    const byteLength = Math.round((finalUrl.length * 3) / 4);
-    setBase64Image(finalUrl);
-    setFileInfo(`${canvas.width}×${canvas.height} px · ${(byteLength / 1024).toFixed(1)} KB`);
-  };
 
-  // HTMLImageElement lets iOS Safari apply the camera JPEG's EXIF orientation.
-  const processFileFallback = (file: File, exifSegment: Uint8Array | null) => {
+    setFileInfo("🔄 Memproses foto...");
+    setBase64Image('');
+    setOutput(null);
+
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(url);
       try {
-        const srcW = img.naturalWidth;
-        const srcH = img.naturalHeight;
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
         if (!srcW || !srcH) {
           setFileInfo('❌ Gagal memproses foto.');
           return;
@@ -366,78 +341,43 @@ export default function Presensi() {
         const scale = Math.min(1, PRESENSI_LONG_SIDE / Math.max(srcW, srcH));
         const outW = Math.max(1, Math.round(srcW * scale));
         const outH = Math.max(1, Math.round(srcH * scale));
-        const canvas = downscaleTo(img, srcW, srcH, outW, outH);
-        encodePresensi(canvas, exifSegment);
+        const canvas = document.createElement('canvas');
+        canvas.width = outW;
+        canvas.height = outH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setFileInfo('❌ Gagal memproses foto.');
+          return;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, outW, outH);
+
+        let quality = 0.92;
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        // jaga ukuran agar upload aman
+        while (dataUrl.length > 4_000_000 && quality > 0.4) {
+          quality = Math.round((quality - 0.1) * 10) / 10;
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+        }
+
+        if (!dataUrl || dataUrl.length < 100) {
+          setFileInfo('❌ Gagal memproses foto. Coba gambar lain.');
+          return;
+        }
+        const byteLength = Math.round((dataUrl.length * 3) / 4);
+        setBase64Image(dataUrl);
+        setFileInfo(`✅ ${outW}×${outH} px · ${(byteLength / 1024).toFixed(1)} KB`);
       } catch (error) {
         console.error('Gagal memproses foto:', error);
-        setFileInfo('❌ Gagal memproses foto.');
+        setFileInfo('❌ Gagal memproses foto. Coba pilih ulang gambar.');
       }
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      setFileInfo('❌ Foto tidak bisa dibaca browser. Coba pilih foto JPG/PNG.');
+      setFileInfo('❌ Foto tidak bisa dibaca. Coba pilih foto JPG/PNG dari galeri.');
     };
     img.src = url;
-  };
-
-  const processFile = (file: File) => {
-    if (!file.type.match(/image.*/)) {
-      alert("Pilih file gambar!");
-      return;
-    }
-
-    setFileInfo("🔄 Memproses & kompresi foto...");
-    setBase64Image('');
-    setOutput(null);
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const bytes = new Uint8Array(e.target?.result as ArrayBuffer);
-        const exifSegment = findExifApp1(bytes);
-        if (isIOSDevice() || typeof createImageBitmap !== 'function') {
-          processFileFallback(file, exifSegment);
-          return;
-        }
-
-        let bitmapPromise: Promise<ImageBitmap>;
-        try {
-          bitmapPromise = createImageBitmap(file);
-        } catch (err) {
-          console.error(err);
-          processFileFallback(file, exifSegment);
-          return;
-        }
-
-        bitmapPromise.then((bitmap) => {
-          try {
-            const width = bitmap.width;
-            const height = bitmap.height;
-            if (!width || !height) {
-              setFileInfo('❌ Gagal memproses foto.');
-              return;
-            }
-            const displayWidth = width;
-            const displayHeight = height;
-            const scale = Math.min(1, PRESENSI_LONG_SIDE / Math.max(displayWidth, displayHeight));
-            const outW = Math.max(1, Math.round(displayWidth * scale));
-            const outH = Math.max(1, Math.round(displayHeight * scale));
-            const canvas = downscaleTo(bitmap, displayWidth, displayHeight, outW, outH);
-            encodePresensi(canvas, exifSegment);
-          } finally {
-            bitmap.close();
-          }
-        }).catch((err) => {
-          console.error(err);
-          processFileFallback(file, exifSegment);
-        });
-      } catch (err) {
-        console.error('Gagal memproses foto:', err);
-        setFileInfo('❌ Gagal memproses foto. Coba pilih ulang gambar.');
-      }
-    };
-    reader.onerror = () => setFileInfo('❌ Gagal membaca file.');
-    reader.readAsArrayBuffer(file);
   };
 
   const userAgent = navigator.userAgent || '';
