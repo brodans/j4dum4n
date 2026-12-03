@@ -248,9 +248,19 @@ export default function Presensi() {
       ? (selectedTargetPegawai.id || selectedTargetPegawai.id_pegawai || '')
       : config.idPegawai;
     if (targetId) fetchInfoPresensi(targetId);
-    // Reset detail presensi sebelumnya saat ganti target
+    // Reset detail presensi dan foto sebelumnya saat ganti target/akun
     setPresensiDetail(null);
     setOutput(null);
+    setBase64Image('');
+    setFileInfo('');
+    setModalImg(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+    setIsCameraActive(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.idPegawai, selectedTargetPegawai]);
 
@@ -286,6 +296,16 @@ export default function Presensi() {
   };
 
   const handleClearSelection = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+    setIsCameraActive(false);
+    setBase64Image('');
+    setFileInfo('');
+    setModalImg(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
     setSearchPegawai('');
     setSelectedTargetPegawai(null);
     setSelectedTargetLocation(null);
@@ -372,44 +392,49 @@ export default function Presensi() {
 
     const reader = new FileReader();
     reader.onload = (e) => {
-      const bytes = new Uint8Array(e.target?.result as ArrayBuffer);
-      const exifSegment = findExifApp1(bytes);
-      if (isIOSDevice() || typeof createImageBitmap !== 'function') {
-        processFileFallback(file, exifSegment);
-        return;
-      }
-
-      let bitmapPromise: Promise<ImageBitmap>;
       try {
-        bitmapPromise = createImageBitmap(file);
-      } catch (err) {
-        console.error(err);
-        processFileFallback(file, exifSegment);
-        return;
-      }
-
-      bitmapPromise.then((bitmap) => {
-        try {
-          const width = bitmap.width;
-          const height = bitmap.height;
-          if (!width || !height) {
-            setFileInfo('❌ Gagal memproses foto.');
-            return;
-          }
-          const displayWidth = width;
-          const displayHeight = height;
-          const scale = Math.min(1, PRESENSI_LONG_SIDE / Math.max(displayWidth, displayHeight));
-          const outW = Math.max(1, Math.round(displayWidth * scale));
-          const outH = Math.max(1, Math.round(displayHeight * scale));
-          const canvas = downscaleTo(bitmap, displayWidth, displayHeight, outW, outH);
-          encodePresensi(canvas, exifSegment);
-        } finally {
-          bitmap.close();
+        const bytes = new Uint8Array(e.target?.result as ArrayBuffer);
+        const exifSegment = findExifApp1(bytes);
+        if (isIOSDevice() || typeof createImageBitmap !== 'function') {
+          processFileFallback(file, exifSegment);
+          return;
         }
-      }).catch((err) => {
-        console.error(err);
-        processFileFallback(file, exifSegment);
-      });
+
+        let bitmapPromise: Promise<ImageBitmap>;
+        try {
+          bitmapPromise = createImageBitmap(file);
+        } catch (err) {
+          console.error(err);
+          processFileFallback(file, exifSegment);
+          return;
+        }
+
+        bitmapPromise.then((bitmap) => {
+          try {
+            const width = bitmap.width;
+            const height = bitmap.height;
+            if (!width || !height) {
+              setFileInfo('❌ Gagal memproses foto.');
+              return;
+            }
+            const displayWidth = width;
+            const displayHeight = height;
+            const scale = Math.min(1, PRESENSI_LONG_SIDE / Math.max(displayWidth, displayHeight));
+            const outW = Math.max(1, Math.round(displayWidth * scale));
+            const outH = Math.max(1, Math.round(displayHeight * scale));
+            const canvas = downscaleTo(bitmap, displayWidth, displayHeight, outW, outH);
+            encodePresensi(canvas, exifSegment);
+          } finally {
+            bitmap.close();
+          }
+        }).catch((err) => {
+          console.error(err);
+          processFileFallback(file, exifSegment);
+        });
+      } catch (err) {
+        console.error('Gagal memproses foto:', err);
+        setFileInfo('❌ Gagal memproses foto. Coba pilih ulang gambar.');
+      }
     };
     reader.onerror = () => setFileInfo('❌ Gagal membaca file.');
     reader.readAsArrayBuffer(file);
