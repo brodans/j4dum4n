@@ -314,8 +314,8 @@ export default function Presensi() {
     if (file) processFile(file);
   };
 
-  // ── Proses foto presensi: sederhana, tanpa EXIF, fokus kompatibilitas ──────
-  const PRESENSI_LONG_SIDE = 1280;
+  // ── Kompresi foto presensi: sesuai APK (sisi panjang 320px, JPEG quality ~0.95) ──────
+  const PRESENSI_LONG_SIDE = 320;
 
   const processFile = (file: File) => {
     if (!file || !file.type.match(/image.*/)) {
@@ -323,7 +323,7 @@ export default function Presensi() {
       return;
     }
 
-    setFileInfo("🔄 Memproses foto...");
+    setFileInfo("🔄 Memproses & kompresi foto...");
     setBase64Image('');
     setOutput(null);
 
@@ -353,14 +353,7 @@ export default function Presensi() {
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, outW, outH);
 
-        let quality = 0.92;
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        // jaga ukuran agar upload aman
-        while (dataUrl.length > 4_000_000 && quality > 0.4) {
-          quality = Math.round((quality - 0.1) * 10) / 10;
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
-        }
-
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
         if (!dataUrl || dataUrl.length < 100) {
           setFileInfo('❌ Gagal memproses foto. Coba gambar lain.');
           return;
@@ -375,7 +368,7 @@ export default function Presensi() {
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      setFileInfo('❌ Foto tidak bisa dibaca. Coba pilih foto JPG/PNG dari galeri.');
+      setFileInfo('❌ Foto tidak bisa dibaca browser. Coba pilih foto JPG/PNG.');
     };
     img.src = url;
   };

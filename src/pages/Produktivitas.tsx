@@ -167,24 +167,27 @@ function processPhotoFile(
       const srcW = img.naturalWidth || img.width;
       const srcH = img.naturalHeight || img.height;
       if (!srcW || !srcH) { onError('❌ Gagal memproses foto.'); return; }
-
-      const maxSide = 1600;
-      const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
-      const w = Math.max(1, Math.round(srcW * scale));
-      const h = Math.max(1, Math.round(srcH * scale));
+      // APK: re-encode JPEG kualitas 50, resolusi native dipertahankan (tanpa resize)
       const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
+      canvas.width = srcW;
+      canvas.height = srcH;
       const ctx = canvas.getContext('2d');
       if (!ctx) { onError('❌ Gagal memproses foto.'); return; }
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, w, h);
+      ctx.drawImage(img, 0, 0, srcW, srcH);
 
-      let quality = 0.9;
+      let quality = 0.5; // sesuai APK asli kualitas 50
       let dataUrl = canvas.toDataURL('image/jpeg', quality);
-      while (dataUrl.length > 4_000_000 && quality > 0.4) {
-        quality = Math.round((quality - 0.1) * 10) / 10;
+      // safety untuk batas upload server (4.5MB) - resize hanya jika perlu
+      while (dataUrl.length > 4_000_000 && Math.max(srcW, srcH) > 320) {
+        const nw = Math.max(1, Math.round(canvas.width * 0.8));
+        const nh = Math.max(1, Math.round(canvas.height * 0.8));
+        canvas.width = nw;
+        canvas.height = nh;
+        const c2 = canvas.getContext('2d');
+        if (c2) { c2.imageSmoothingEnabled = true; c2.imageSmoothingQuality = 'high'; c2.drawImage(img, 0, 0, nw, nh); }
+        quality = 0.4;
         dataUrl = canvas.toDataURL('image/jpeg', quality);
       }
       if (!dataUrl || dataUrl.length < 100) {
@@ -195,7 +198,7 @@ function processPhotoFile(
       const sizeLabel = size >= 1024 * 1024
         ? `${(size / (1024 * 1024)).toFixed(2)} MB`
         : `${(size / 1024).toFixed(1)} KB`;
-      onDone(dataUrl, `✅ ${w}×${h} px · ${sizeLabel}`);
+      onDone(dataUrl, `✅ ${canvas.width}×${canvas.height} px · ${sizeLabel}`);
     } catch (err) {
       console.error('Gagal memproses foto:', err);
       onError('❌ Gagal memproses foto. Coba pilih ulang gambar.');
